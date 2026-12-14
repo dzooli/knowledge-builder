@@ -41,6 +41,10 @@ class Config:
     FORCE_REPROCESS: bool = str(os.getenv("FORCE_REPROCESS", "0")).lower() in {"1", "true", "yes"}
     CHUNK_SIZE: int = int(os.getenv("CHUNK_SIZE", "5000"))
     SCHEDULE_TIME: int = int(os.getenv("SCHEDULE_TIME", "5"))
+    LOCK_STALE_SECONDS: int = int(os.getenv("LOCK_STALE_SECONDS", "900"))
+    CHUNK_DELAY_SECONDS: float = float(os.getenv("CHUNK_DELAY_SECONDS", "1.0"))
+    MAX_DOCS_PER_RUN: int = int(os.getenv("MAX_DOCS_PER_RUN", "0"))
+    FAILURE_BACKOFF_MAX_SECONDS: int = int(os.getenv("FAILURE_BACKOFF_MAX_SECONDS", "1800"))
 
     # MCP Configuration
     DEFAULT_MCP_CMD = "/app/.venv/bin/mcp-neo4j-memory"
@@ -50,6 +54,8 @@ class Config:
     STATE_PATH: Path = Path(os.getenv("STATE_PATH", "/data/state.json"))
     VAULT_DIR: Path = Path(os.getenv("VAULT_DIR", "/data/obsidian"))
     LOG_FILE: str = os.getenv("LOG_FILE", "/data/importer.log")
+    LOCK_PATH: Path = Path(os.getenv("LOCK_PATH", "/data/importer.lock"))
+    STATUS_PATH: Path = Path(os.getenv("STATUS_PATH", "/data/importer_status.json"))
 
     # Logging Controls
     LOG_CHUNK_FULL: bool = str(os.getenv("LOG_CHUNK_FULL", "0")).lower() in {"1", "true", "yes"}

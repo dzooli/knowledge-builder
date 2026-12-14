@@ -66,7 +66,7 @@ bootstrap/
   get_token.py            # Django fallback (create/get DRF token)
   paperless_token.txt     # shared file: token written here
 data/
-  state.json, importer.log, obsidian/
+  state.json, importer.log, importer.lock, importer_status.json, obsidian/
 scripts/
   generate_module_map.py
   monolith_guard.py
@@ -174,8 +174,14 @@ LLM_TEMPERATURE=0.1
 ```
 MEMORY_MCP_CMD=/app/.venv/bin/mcp-neo4j-memory
 STATE_PATH=/data/state.json
+LOCK_PATH=/data/importer.lock
+STATUS_PATH=/data/importer_status.json
 VAULT_DIR=/data/obsidian
-SCHEDULE_TIME=5              # minutes
+SCHEDULE_TIME=5              # cooldown minutes after a run finishes
+LOCK_STALE_SECONDS=900       # reclaim lock if heartbeat is older than this
+CHUNK_DELAY_SECONDS=1.0      # pause between chunks to avoid backend saturation
+MAX_DOCS_PER_RUN=0           # 0 = unlimited; >0 caps documents per cycle
+FAILURE_BACKOFF_MAX_SECONDS=1800
 CHUNK_SIZE=5000
 LOG_FILE=/data/importer.log
 FORCE_REPROCESS=0            # set to 1 only for an initial full run/test
@@ -342,6 +348,7 @@ This table summarizes the core Python modules and their responsibilities for qui
 | Processing | `importer/src/processing/state_manager.py` | State manager module |
 | Services | `importer/src/services/__init__.py` | Services modules for bootstrap and scheduling coordination. |
 | Services | `importer/src/services/bootstrap.py` | Bootstrap module |
+| Services | `importer/src/services/run_guard.py` | Cross-process run locking and live status tracking for anti-overload protection. |
 | Services | `importer/src/services/scheduler.py` | Scheduler module |
 | Utilities | `importer/src/__init__.py` | Primary source package for the knowledge-builder importer. |
 | Utilities | `importer/src/utils/__init__.py` | Utility modules for text processing and tool handling. |

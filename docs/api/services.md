@@ -8,6 +8,12 @@
     options:
       members_order: source
 
+::: services.run_guard
+
+    handler: python
+    options:
+      members_order: source
+
 ::: services.scheduler
 
     handler: python
