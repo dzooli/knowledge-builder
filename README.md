@@ -91,6 +91,8 @@ docker-compose.yml        # Paperless, paperless-token, Importer
 docker compose --env-file ./.env -f neo4j-stack/docker-compose.yml up -d
 ```
 
+> Note: If you run `docker compose -f neo4j-stack/docker-compose.yml up -d` without `--env-file ./.env` (or from an IDE/Docker Desktop), create `neo4j-stack/.env` with `NEO4J_USERNAME` and `NEO4J_PASSWORD`.
+
 Neo4j UI: http://localhost:7474  
 Login: user= `NEO4J_USERNAME` , pass= `NEO4J_PASSWORD`
 
@@ -385,6 +387,8 @@ docker compose logs -f paperless-token-init
 * LLM API unreachable (`http://host.docker.internal:1234/v1/models`): ensure LM Studio's local server is running on port `1234`, listening on all interfaces (`0.0.0.0`) or accessible to Docker, and has a model loaded
 
 * Neo4j not available: ensure `neo4j-stack` is running and `NEO4J_*` creds are correct
+
+* Neo4j fails to start with `Invalid value for NEO4J_AUTH: '/'`: `NEO4J_USERNAME` / `NEO4J_PASSWORD` were not loaded; pass `--env-file ./.env` from the repo root or set them in `neo4j-stack/.env`
 
 * Importer reprocesses endlessly: set `FORCE_REPROCESS=0` (it’s `1` in the sample compose for first‑run)
 
