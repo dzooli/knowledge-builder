@@ -1,8 +1,10 @@
 import asyncio
+import json
 from typing import Any, Dict, List
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
+from loguru import logger
 
 from importer.src.processing.agent_execution import retry_relations
 from importer.src.processing.agent_orchestrator import AgentOrchestrator  # type: ignore
@@ -150,3 +152,109 @@ def test_retry_relations_unwraps_dict_endpoints(orch):
             },
         }
     ]
+
+
+def _extract_chunk_output_json(records: List[str], marker: str) -> Dict[str, Any]:
+    for msg in records:
+        if marker in msg:
+            json_part = msg.split(marker, 1)[1].strip()
+            return json.loads(json_part)
+    raise AssertionError(f"Log marker not found: {marker}")
+
+
+def test_process_chunk_logs_output_json_with_primary_mcp_calls(orch):
+    captured: List[str] = []
+    sink_id = logger.add(lambda m: captured.append(str(m)), format="{message}")
+    try:
+        async def primary_run_agent(prompt: str):
+            return {
+                "messages": [
+                    AIMessage(
+                        content="",
+                        tool_calls=[
+                            {
+                                "id": "tc1",
+                                "name": "create_entities",
+                                "args": {
+                                    "entities": [
+                                        {
+                                            "name": "Beta Inc",
+                                            "type": "Organization",
+                                            "observations": [],
+                                        }
+                                    ]
+                                },
+                            }
+                        ],
+                    ),
+                    ToolMessage(
+                        content='[{"name": "Beta Inc"}]',
+                        name="create_entities",
+                        tool_call_id="tc1",
+                    ),
+                    AIMessage(content='{"summary": "done"}', tool_calls=[]),
+                ]
+            }
+
+        orch.run_agent = primary_run_agent  # type: ignore[assignment]
+        orch.process_chunk("DOC1", "c1", "http://example/1", "Beta Inc text")
+
+        payload = _extract_chunk_output_json(captured, "[chunk] output_json doc=DOC1 c1:")
+        assert payload["doc_id"] == "DOC1"
+        assert payload["chunk_id"] == "c1"
+        assert payload["wrote"] is True
+        assert payload["stage"] == "primary"
+        assert payload["parsed_output"] == {"summary": "done"}
+        assert payload["touched_entities"] == ["Beta Inc"]
+
+        mcp_calls = payload["mcp_calls"]
+        assert any(
+            c["stage"] == "primary"
+            and c["tool"] == "create_entities"
+            and c["arguments"]["entities"][0]["name"] == "Beta Inc"
+            and c["result"] == [{"name": "Beta Inc"}]
+            for c in mcp_calls
+        )
+        assert any(
+            c["stage"] == "evidence" and c["tool"] == "create_entities"
+            for c in mcp_calls
+        )
+        assert any(
+            c["stage"] == "evidence" and c["tool"] == "create_relations"
+            for c in mcp_calls
+        )
+    finally:
+        logger.remove(sink_id)
+
+
+def test_process_chunk_logs_output_json_with_stage2_mcp_calls(orch):
+    captured: List[str] = []
+    sink_id = logger.add(lambda m: captured.append(str(m)), format="{message}")
+    try:
+        suggested_json = (
+            '[{"name": "create_entities", "parameters": {"entities": ['
+            '{"name": "Gamma Lab", "type": "Organization", "observations": []}'
+            "]}}]"
+        )
+
+        async def suggested_run_agent(prompt: str):
+            return {"messages": [AIMessage(content=suggested_json, tool_calls=[])]}
+
+        orch.run_agent = suggested_run_agent  # type: ignore[assignment]
+        orch.process_chunk("DOC2", "c1", "http://example/2", "Gamma Lab text")
+
+        payload = _extract_chunk_output_json(captured, "[chunk] output_json doc=DOC2 c1:")
+        assert payload["stage"] == "suggested"
+        assert payload["wrote"] is True
+        assert isinstance(payload["parsed_output"], list)
+        assert payload["touched_entities"] == ["Gamma Lab"]
+        assert any(
+            c["stage"] == "suggested" and c["tool"] == "create_entities"
+            for c in payload["mcp_calls"]
+        )
+        assert any(
+            c["stage"] == "evidence" and c["tool"] == "create_relations"
+            for c in payload["mcp_calls"]
+        )
+    finally:
+        logger.remove(sink_id)

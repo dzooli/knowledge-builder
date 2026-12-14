@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 from typing import Dict, Any, List, Optional
 from urllib.parse import urlparse
 
@@ -161,4 +162,11 @@ class Neo4jMemoryConnector:
 
         tool = tools[name]
         normalized_params = ToolCallNormalizer.normalize_params(name, params)
-        return self.try_tool_invocation_methods(tool, normalized_params)
+        logger.info(
+            f"[mcp] request tool={name} params={json.dumps(normalized_params, ensure_ascii=False, default=str)}"
+        )
+        result = self.try_tool_invocation_methods(tool, normalized_params)
+        logger.info(
+            f"[mcp] response tool={name} result={json.dumps(result, ensure_ascii=False, default=str)}"
+        )
+        return result

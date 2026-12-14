@@ -7,7 +7,7 @@ lightweight and below monolith thresholds.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Iterable, Tuple, cast, Protocol
+from typing import Any, Dict, List, Iterable, Optional, Tuple, cast, Protocol
 import asyncio
 import json
 import contextlib
@@ -23,6 +23,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 
 from ..config import Config
 from ..utils import TextUtils, ToolCallExtractor
+from ..utils.json_utils import extract_first_json
 
 __all__ = [
     "run_agent_async",
@@ -33,6 +34,9 @@ __all__ = [
     "invoke_and_collect",
     "iter_valid_calls",
     "retry_relations",
+    "format_json_log",
+    "extract_mcp_calls_from_messages",
+    "build_chunk_output_payload",
 ]
 
 
@@ -164,8 +168,14 @@ def _parse_message_data(raw: Any) -> Any:
 def _handle_tool_message(
     message: Any, index: int, prefix: str = ""
 ) -> tuple[bool, List[str], List[Dict[str, Any]]]:
+    parsed_result = _parse_message_data(message.content)
+    serialized_result = json.dumps(
+        parsed_result if parsed_result is not None else message.content,
+        ensure_ascii=False,
+        default=str,
+    )
     logger.info(
-        f"[agent] {prefix}tool#{index} name={message.name} result={TextUtils.truncate_text(message.content, Config.LOG_TOOL_PREVIEW_MAX)}"
+        f"[agent] {prefix}tool#{index} name={message.name} result={TextUtils.truncate_text(serialized_result, Config.LOG_TOOL_PREVIEW_MAX)}"
     )
     wrote = False
     if message.name in {
@@ -222,8 +232,11 @@ def process_messages(
                 if getattr(message, "tool_calls", None):
                     has_tool_calls = True
                     for tool_call in message.tool_calls:
+                        serialized_args = json.dumps(
+                            tool_call.get("args"), ensure_ascii=False, default=str
+                        )
                         logger.info(
-                            f"[agent] {prefix}ai#{i} tool_call name={tool_call.get('name')} args={TextUtils.truncate_text(tool_call.get('args'), Config.LOG_TOOL_PREVIEW_MAX)}"
+                            f"[agent] {prefix}ai#{i} tool_call name={tool_call.get('name')} args={TextUtils.truncate_text(serialized_args, Config.LOG_TOOL_PREVIEW_MAX)}"
                         )
             elif isinstance(message, ToolMessage):
                 has_tool_calls = True
@@ -328,7 +341,7 @@ def retry_relations(
         )
     if final_relations:
         try:
-            orchestrator.neo4j_connector.invoke_tool_by_name(
+            orchestrator.invoke_tool_safe(
                 "create_relations", {"relations": final_relations}
             )
             logger.info(
@@ -336,3 +349,120 @@ def retry_relations(
             )
         except (RuntimeError, ValueError, TypeError) as exc:
             logger.warning(f"[agent] retrying relations failed: {exc}")
+
+
+def format_json_log(data: Any) -> str:
+    """Serialize data as pretty JSON for structured log entries."""
+    return json.dumps(data, ensure_ascii=False, indent=2, default=str)
+
+
+def _decode_tool_content(content: Any) -> Any:
+    """Parse JSON string tool content if valid, otherwise return raw value."""
+    parsed = _parse_message_data(content)
+    return parsed if parsed is not None else content
+
+
+def _match_tool_result(
+    call_id: Any,
+    tool_name: Any,
+    tool_messages: List[Tuple[int, Any]],
+    consumed_indices: set[int],
+) -> Any:
+    """Match an AIMessage tool_call to its corresponding ToolMessage result."""
+    if call_id:
+        for msg_idx, msg in tool_messages:
+            if msg_idx not in consumed_indices and getattr(msg, "tool_call_id", None) == call_id:
+                consumed_indices.add(msg_idx)
+                return _decode_tool_content(getattr(msg, "content", None))
+    for msg_idx, msg in tool_messages:
+        if msg_idx not in consumed_indices and getattr(msg, "name", None) == tool_name:
+            consumed_indices.add(msg_idx)
+            return _decode_tool_content(getattr(msg, "content", None))
+    return None
+
+
+def extract_mcp_calls_from_messages(messages: List[Any]) -> List[Dict[str, Any]]:
+    """Pair Stage 1 AIMessage tool_calls with ToolMessage results for logging."""
+    if not messages:
+        return []
+    tool_messages = [
+        (idx, msg) for idx, msg in enumerate(messages) if isinstance(msg, ToolMessage)
+    ]
+    consumed_indices: set[int] = set()
+    records: List[Dict[str, Any]] = []
+
+    for msg in messages:
+        if not isinstance(msg, AIMessage):
+            continue
+        for call in getattr(msg, "tool_calls", None) or []:
+            if not isinstance(call, dict):
+                continue
+            name = call.get("name")
+            result = _match_tool_result(
+                call.get("id"), name, tool_messages, consumed_indices
+            )
+            records.append(
+                {
+                    "stage": "primary",
+                    "tool": name,
+                    "arguments": call.get("args", {}),
+                    "result": result,
+                }
+            )
+
+    for msg_idx, msg in tool_messages:
+        if msg_idx not in consumed_indices:
+            records.append(
+                {
+                    "stage": "primary",
+                    "tool": getattr(msg, "name", None),
+                    "arguments": None,
+                    "result": _decode_tool_content(getattr(msg, "content", None)),
+                }
+            )
+    return records
+
+
+def build_chunk_output_payload(
+    source_id: str,
+    chunk_id: str,
+    source_url: str,
+    stage: str,
+    wrote: bool,
+    evidence_entity: str,
+    touched_entities: List[str],
+    messages: List[Any],
+    mcp_calls: List[Dict[str, Any]],
+    relations_retried: List[Dict[str, Any]],
+    error: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build a JSON-serializable summary payload for a processed chunk."""
+    llm_output: Any = None
+    for msg in reversed(messages or []):
+        if isinstance(msg, AIMessage):
+            llm_output = getattr(msg, "content", None)
+            break
+
+    if isinstance(llm_output, (dict, list)):
+        parsed_output: Any = llm_output
+    elif isinstance(llm_output, str) and llm_output.strip():
+        parsed_output = extract_first_json(llm_output)
+    else:
+        parsed_output = None
+
+    payload: Dict[str, Any] = {
+        "doc_id": source_id,
+        "chunk_id": chunk_id,
+        "source_url": source_url,
+        "stage": stage,
+        "wrote": wrote,
+        "evidence_entity": evidence_entity,
+        "touched_entities": touched_entities,
+        "llm_output": llm_output,
+        "parsed_output": parsed_output,
+        "mcp_calls": mcp_calls,
+        "relations_retried": relations_retried,
+    }
+    if error is not None:
+        payload["error"] = error
+    return payload

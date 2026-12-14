@@ -21,6 +21,9 @@ from .agent_execution import (
     iter_valid_calls,
     invoke_and_collect,
     retry_relations,
+    format_json_log,
+    extract_mcp_calls_from_messages,
+    build_chunk_output_payload,
 )
 
 
@@ -29,6 +32,8 @@ class AgentOrchestrator:
 
     def __init__(self, neo4j_connector: Neo4jMemoryConnector):
         self.neo4j_connector = neo4j_connector
+        self._current_stage: str = "init"
+        self._chunk_mcp_calls: Optional[List[Dict[str, Any]]] = None
 
     # ------------------------------------------------------------------
     # Core small utilities (duplication reducers)
@@ -55,26 +60,58 @@ class AgentOrchestrator:
     def _truncate_text_for_obs(text: str, limit: int = 800) -> str:
         return text if len(text) <= limit else text[:limit]
 
+    def _record_mcp_call(
+        self,
+        name: str,
+        params: Dict[str, Any],
+        result: Any,
+        wrote: bool,
+        log_prefix: str = "",
+    ) -> None:
+        """Record an MCP tool invocation for the active chunk's output JSON."""
+        if self._chunk_mcp_calls is None:
+            return
+        parsed_result = result
+        if isinstance(result, str):
+            with contextlib.suppress(Exception):
+                parsed_result = json.loads(result)
+        self._chunk_mcp_calls.append(
+            {
+                "stage": log_prefix.strip() or self._current_stage,
+                "tool": name,
+                "arguments": params,
+                "result": parsed_result,
+                "wrote": wrote,
+            }
+        )
+
     def _invoke_tool(
         self, name: str, params: Dict[str, Any], log_prefix: str = ""
     ) -> tuple[Any, bool]:
         """Unified tool invocation with consistent logging & success detection."""
+        args_json = json.dumps(params, ensure_ascii=False, default=str)
         try:
             logger.info(
-                f"[agent] {log_prefix}invoke tool {name} args={TextUtils.truncate_text(params, Config.LOG_TOOL_PREVIEW_MAX)}"
+                f"[agent] {log_prefix}invoke tool {name} args={TextUtils.truncate_text(args_json, Config.LOG_TOOL_PREVIEW_MAX)}"
             )
             result = self.neo4j_connector.invoke_tool_by_name(name, params)
+            res_json = json.dumps(result, ensure_ascii=False, default=str)
             logger.info(
-                f"[agent] {log_prefix}tool {name} result={TextUtils.truncate_text(result, Config.LOG_TOOL_PREVIEW_MAX)}"
+                f"[agent] {log_prefix}tool {name} result={TextUtils.truncate_text(res_json, Config.LOG_TOOL_PREVIEW_MAX)}"
             )
             wrote = self._is_successful_write(name, result)
+            self._record_mcp_call(name, params, result, wrote, log_prefix)
             return result, wrote
         except (ValueError, TypeError) as exc:
+            err_msg = f"error: {exc}"
             logger.warning(f"[agent] {log_prefix}tool {name} param/result error: {exc}")
-            return f"error: {exc}", False
+            self._record_mcp_call(name, params, err_msg, False, log_prefix)
+            return err_msg, False
         except RuntimeError as exc:
+            err_msg = f"error: {exc}"
             logger.warning(f"[agent] {log_prefix}tool {name} runtime error: {exc}")
-            return f"error: {exc}", False
+            self._record_mcp_call(name, params, err_msg, False, log_prefix)
+            return err_msg, False
 
     def _link_entities_to_evidence(self, evidence_name: str, entity_names: List[str]):
         if not entity_names:
@@ -571,6 +608,35 @@ class AgentOrchestrator:
             f"[chunk] COMPLETED doc={source_id} {chunk_id}: wrote={wrote}, total_entities={len(final_touched)}, relations_retried={len(relations_to_retry)}"
         )
 
+    def _log_chunk_output_json(
+        self,
+        source_id: str,
+        chunk_id: str,
+        source_url: str,
+        stage: str,
+        wrote: bool,
+        touched: List[str],
+        messages: List[Any],
+        relations_to_retry: List[Dict[str, Any]],
+        error: Optional[str] = None,
+    ) -> None:
+        payload = build_chunk_output_payload(
+            source_id=source_id,
+            chunk_id=chunk_id,
+            source_url=source_url,
+            stage=stage,
+            wrote=wrote,
+            evidence_entity=self._make_evidence_name(source_id, chunk_id),
+            touched_entities=self._dedupe_preserve_order(touched),
+            messages=messages,
+            mcp_calls=list(self._chunk_mcp_calls or []),
+            relations_retried=relations_to_retry,
+            error=error,
+        )
+        logger.info(
+            f"[chunk] output_json doc={source_id} {chunk_id}:\n{format_json_log(payload)}"
+        )
+
     def process_chunk(
         self, source_id: str, chunk_id: str, source_url: str, text: str
     ) -> None:
@@ -579,21 +645,52 @@ class AgentOrchestrator:
         wrote = False
         touched: List[str] = []
         relations_to_retry: List[Dict[str, Any]] = []
+        messages: List[Any] = []
+        active_stage = "none"
+        self._chunk_mcp_calls = []
         try:
+            self._current_stage = "primary"
             wrote, touched, relations_to_retry, messages = self._stage_primary_prompt(
                 source_id, chunk_id, source_url, text
             )
+            self._chunk_mcp_calls = extract_mcp_calls_from_messages(messages) + self._chunk_mcp_calls
+            if wrote:
+                active_stage = "primary"
+
+            self._current_stage = "suggested"
             wrote, touched, relations_to_retry = self._stage_execute_ai_suggestions(
                 messages, wrote, touched, relations_to_retry, source_id, chunk_id
             )
+            if wrote and active_stage == "none":
+                active_stage = "suggested"
+
+            self._current_stage = "generate"
             wrote, touched = self._stage_generate_calls_from_content(
                 messages, wrote, touched, source_id, chunk_id, source_url, text
             )
+            if wrote and active_stage == "none":
+                active_stage = "generate"
+
+            self._current_stage = "forced"
             wrote, touched = self._stage_force_minimal(
                 wrote, touched, source_id, chunk_id, source_url, text
             )
+            if wrote and active_stage == "none":
+                active_stage = "forced"
+
+            self._current_stage = "finalize"
             self._stage_finalize(
                 wrote, touched, relations_to_retry, source_id, chunk_id, source_url
+            )
+            self._log_chunk_output_json(
+                source_id,
+                chunk_id,
+                source_url,
+                active_stage,
+                wrote,
+                touched,
+                messages,
+                relations_to_retry,
             )
         except Exception as exc:
             logger.error(
@@ -604,5 +701,26 @@ class AgentOrchestrator:
                     logger.info(
                         f"[chunk] attempting emergency fallback for failed doc={source_id} {chunk_id}"
                     )
-                    self._force_minimal_write(source_id, chunk_id, source_url, text)
+                    self._current_stage = "emergency_forced"
+                    fw_wrote, fw_touched = self._force_minimal_write(
+                        source_id, chunk_id, source_url, text
+                    )
+                    wrote = wrote or fw_wrote
+                    touched.extend(fw_touched)
+                    if fw_wrote and active_stage == "none":
+                        active_stage = "emergency_forced"
+                self._log_chunk_output_json(
+                    source_id,
+                    chunk_id,
+                    source_url,
+                    active_stage,
+                    wrote,
+                    touched,
+                    messages,
+                    relations_to_retry,
+                    error=str(exc),
+                )
             raise
+        finally:
+            self._chunk_mcp_calls = None
+            self._current_stage = "idle"
