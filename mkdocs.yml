@@ -69,6 +69,7 @@ nav:
   - Architecture:
     - Orchestrator: agent_orchestrator.md
     - Scheduler: scheduler.md
+    - Future Improvements: improvement_ideas.md
     - Repo Overview: root-readme.md
   - API Reference:
     - Config: api/config.md
