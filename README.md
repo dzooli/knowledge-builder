@@ -43,7 +43,7 @@ importer/
     utils/                # Utility modules
       __init__.py
       text_utils.py       # Text processing utilities
-      json_parser.py      # JSON parsing and extraction
+      json_utils.py       # High-performance JSON parsing and extraction (orjson)
       tool_call_extractor.py  # Tool call extraction from LLM responses
       tool_call_normalizer.py # Tool call parameter normalization
     connectors/           # External service integrations
@@ -69,12 +69,12 @@ paperless-token/
 bootstrap/
   get_token.py            # Django fallback (create/get DRF token)
   paperless_token.txt     # shared file: token written here
-  token_init.sh           # legacy: not used with paperless-token image
 data/
   state.json, importer.log, obsidian/
 scripts/
-  test_extract_entities.py
-  test_tool_parsing.py
+  generate_module_map.py
+  monolith_guard.py
+  new_adr.py
 inbox/                    # mounted into Paperless consume directory
 docker-compose.yml        # Paperless, paperless-token, Ollama, Importer
 ```
@@ -344,7 +344,6 @@ This table summarizes the core Python modules and their responsibilities for qui
 | Services | `importer/src/services/scheduler.py` | Scheduler module |
 | Utilities | `importer/src/__init__.py` | Primary source package for the knowledge-builder importer. |
 | Utilities | `importer/src/utils/__init__.py` | Utility modules for text processing and tool handling. |
-| Utilities | `importer/src/utils/json_parser.py` | Json parser module |
 | Utilities | `importer/src/utils/json_utils.py` | High-performance JSON and text extraction utilities using orjson. |
 | Utilities | `importer/src/utils/text_utils.py` | Text utils module |
 | Utilities | `importer/src/utils/tool_call_extractor.py` | Tool call extractor module |

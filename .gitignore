@@ -90,6 +90,7 @@ htmlcov/
 .cache
 nosetests.xml
 coverage.xml
+coverage.lcov
 *.cover
 *.py,cover
 .hypothesis/
@@ -365,5 +366,6 @@ inbox/
 bootstrap/*
 !bootstrap/.gitkeep
 
-.env.*.local!/bootstrap/get_token.py
+.env.*.local
+!/bootstrap/get_token.py
 /.vscode/settings.json

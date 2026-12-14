@@ -2,11 +2,10 @@ import json
 import contextlib
 from typing import Any, Dict, List, cast, Optional, Callable, Awaitable
 
-from langchain_core.messages import AIMessage, ToolMessage
 from loguru import logger
 
 from ..config import Config
-from ..utils import TextUtils, ToolCallExtractor
+from ..utils import TextUtils, ToolCallNormalizer
 from ..connectors import Neo4jMemoryConnector
 from .agent_prompts import PROMPT_TMPL
 from .fallback_strategies import (
@@ -121,6 +120,12 @@ class AgentOrchestrator:
     ) -> None:
         self._add_context_observation(entity_name, text, prefix)
 
+    def collect_touched_names(
+        self, tool_name: str, params: Dict[str, Any]
+    ) -> List[str]:
+        normalized = ToolCallNormalizer.normalize_params(tool_name, params)
+        return self._collect_touched_names(tool_name, normalized)
+
     # ------------------------------------------------------------------
     # Name extraction helpers (restored after refactor)
     # ------------------------------------------------------------------
@@ -179,20 +184,6 @@ class AgentOrchestrator:
                 ordered.append(x)
         return ordered
 
-    @staticmethod
-    def _order_tool_calls(calls: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        create_entities = [c for c in calls if c.get("name") == "create_entities"]
-        add_observations = [c for c in calls if c.get("name") == "add_observations"]
-        create_relations = [c for c in calls if c.get("name") == "create_relations"]
-        other = [
-            c
-            for c in calls
-            if c.get("name")
-            not in {"create_entities", "add_observations", "create_relations"}
-        ]
-        # Maintain previous ordering policy: add_observations precede create_entities
-        return add_observations + create_entities + other + create_relations
-
     # ------------------------------------------------------------------
     # Fallback extraction helpers
     # ------------------------------------------------------------------
@@ -229,10 +220,6 @@ class AgentOrchestrator:
             except (KeyError, TypeError, AttributeError):
                 continue
         return relations
-
-    @staticmethod
-    def _is_valid_call(name: Any, params: Any) -> bool:
-        return isinstance(name, str) and isinstance(params, dict)
 
     @staticmethod
     def _is_successful_write(tool_name: str, result: Any) -> bool:
@@ -407,146 +394,6 @@ class AgentOrchestrator:
         else:
             logger.warning(f"[agent] {prefix}no output doc={source_id} {chunk_id}")
 
-    @staticmethod
-    def _log_ai_tool_calls(message: Any, index: int, prefix: str = ""):
-        if getattr(message, "tool_calls", None):
-            for tool_call in message.tool_calls:
-                logger.info(
-                    f"[agent] {prefix}ai#{index} tool_call name={tool_call.get('name')} "
-                    f"args={TextUtils.truncate_text(tool_call.get('args'), Config.LOG_TOOL_PREVIEW_MAX)}"
-                )
-
-    @staticmethod
-    def _parse_message_data(raw: Any) -> Any:
-        if isinstance(raw, str):
-            with contextlib.suppress(Exception):
-                return json.loads(raw)
-            return None
-        return raw if isinstance(raw, (dict, list)) else None
-
-    def _handle_tool_message(
-        self, message: Any, index: int, prefix: str = ""
-    ) -> tuple[bool, List[str], List[Dict[str, Any]]]:
-        logger.info(
-            f"[agent] {prefix}tool#{index} name={message.name} result={TextUtils.truncate_text(message.content, Config.LOG_TOOL_PREVIEW_MAX)}"
-        )
-
-        wrote = False
-        if message.name in {
-            "create_entities",
-            "create_relations",
-            "add_observations",
-            "delete_entities",
-            "delete_relations",
-            "delete_observations",
-        }:
-            content = (
-                (message.content or "")
-                if isinstance(message.content, str)
-                else json.dumps(message.content)
-            )
-            if not str(content).lower().startswith("error"):
-                wrote = True
-
-        touched: List[str] = []
-        relations_to_retry: List[Dict[str, Any]] = []
-        data = self._parse_message_data(message.content)
-
-        if message.name == "add_observations" and isinstance(data, list):
-            touched += [
-                str(d.get("entityName"))
-                for d in data
-                if isinstance(d, dict)
-                and isinstance(d.get("entityName"), str)
-                and d.get("entityName") is not None
-            ]
-        if message.name == "create_entities" and isinstance(data, list):
-            touched += [
-                str(d.get("name"))
-                for d in data
-                if isinstance(d, dict)
-                and isinstance(d.get("name"), str)
-                and d.get("name") is not None
-            ]
-        if message.name == "create_relations" and isinstance(data, list):
-            relations_to_retry.extend(
-                relation for relation in data if isinstance(relation, dict)
-            )
-
-        return wrote, touched, relations_to_retry
-
-    def _process_messages(
-        self, messages: List[Any], prefix: str = ""
-    ) -> tuple[bool, List[str], List[Dict[str, Any]]]:
-        wrote = False
-        touched: List[str] = []
-        relations_to_retry: List[Dict[str, Any]] = []
-        has_tool_calls = False
-
-        for i, message in enumerate(messages or [], start=1):
-            try:
-                if isinstance(message, AIMessage):
-                    self._log_ai_tool_calls(message, i, prefix)
-                    # Check if this AI message has tool calls
-                    if getattr(message, "tool_calls", None):
-                        has_tool_calls = True
-                elif isinstance(message, ToolMessage):
-                    has_tool_calls = True
-                    w, t, r = self._handle_tool_message(message, i, prefix)
-                    wrote = wrote or w
-                    touched.extend(t)
-                    relations_to_retry.extend(r)
-            except (ValueError, TypeError, AttributeError) as exc:
-                logger.warning(f"[agent] {prefix}msg#{i} processing error: {exc}")
-
-        # Debug logging
-        if not has_tool_calls:
-            logger.warning(
-                f"[agent] {prefix}no tool calls detected in {len(messages)} messages"
-            )
-            if messages:
-                last_msg = messages[-1]
-                if isinstance(last_msg, AIMessage):
-                    content = getattr(last_msg, "content", "")
-                    try:
-                        content_text = (
-                            content
-                            if isinstance(content, str)
-                            else json.dumps(content, ensure_ascii=False, indent=2)
-                        )
-                    except (json.JSONDecodeError, TypeError, ValueError):
-                        content_text = str(content)
-                    logger.info(
-                        f"[agent] {prefix}last AI message content (full): {content_text}"
-                    )
-
-        return wrote, touched, relations_to_retry
-
-    def _execute_suggested_calls_from_last_ai(
-        self, messages: List[Any]
-    ) -> tuple[bool, List[str], List[Dict[str, Any]]]:
-        if not messages or not isinstance(messages[-1], AIMessage):
-            return False, [], []
-        last_ai = cast(AIMessage, messages[-1])
-        raw_content = str(getattr(last_ai, "content", "") or "")
-
-        # Use simplified JSON extraction via ToolCallExtractor (which uses json_utils)
-        # NOTE: Previous implementation had multiple nested helpers for quote normalization,
-        # code-fence stripping, balanced scanning, and schema normalization. These have been
-        # consolidated into json_utils + ToolCallExtractor to reduce maintenance surface and
-        # leverage orjson for performance. If model output format drifts, extend json_utils
-        # rather than re-introducing ad-hoc parsing here.
-        try:
-            calls = ToolCallExtractor.extract_tool_calls(raw_content)
-        except (ValueError, TypeError):  # model produced invalid structure
-            calls = []
-
-        if not calls:
-            return False, [], []
-
-        exec_wrote, exec_touched = self.execute_tool_calls(calls)
-        return exec_wrote, exec_touched, self.extract_relations_from_calls(calls)
-
     def _force_minimal_write(
         self, source_id: str, chunk_id: str, source_url: str, text: str
     ) -> tuple[bool, List[str]]:
@@ -577,33 +424,6 @@ class AgentOrchestrator:
     def _relation_key(rel: Dict[str, str]) -> tuple[str, str, str]:
         return rel.get("source", ""), rel.get("relationType", ""), rel.get("target", "")
 
-    def _retry_relations(self, relations_to_retry: List[Dict[str, Any]]):
-        if not relations_to_retry:
-            return
-        final_relations: List[Dict[str, str]] = []
-        seen: set[tuple[str, str, str]] = set()
-
-        for relation in relations_to_retry:
-            normalized = self._normalize_relation_for_retry(relation)
-            if not normalized:
-                continue
-            key = self._relation_key(normalized)
-            if key in seen:
-                continue
-            seen.add(key)
-            final_relations.append(normalized)
-
-        if final_relations:
-            try:
-                self.neo4j_connector.invoke_tool_by_name(
-                    "create_relations", {"relations": final_relations}
-                )
-                logger.info(
-                    f"[agent] retried {len(final_relations)} domain relations at end of chunk"
-                )
-            except RuntimeError as exc:
-                logger.warning(f"[agent] retrying relations failed: {exc}")
-
     def _generate_tool_calls_from_content(
         self,
         messages: List[Any],
@@ -625,7 +445,7 @@ class AgentOrchestrator:
     ) -> tuple[bool, List[str], List[Dict[str, Any]], List[Any]]:
         self._log_stage("primary", source_id, chunk_id, "starting")
         prompt = self._build_prompt(PROMPT_TMPL, source_id, chunk_id, source_url, text)
-        messages = run_agent_with_timeout(self, prompt)
+        messages = self._run_with_timeout(prompt)
         self._log_last_message_output(messages, source_id, chunk_id)
         wrote, touched, relations_to_retry = process_messages(self, messages)
         self._log_stage(
@@ -755,7 +575,6 @@ class AgentOrchestrator:
         self, source_id: str, chunk_id: str, source_url: str, text: str
     ) -> None:
         """Process a single chunk of text (modular pipeline)."""
-        logger.info(f"[chunk] start doc={source_id} {chunk_id} len={len(text)}")
         self._log_chunk_start_preview(source_id, chunk_id, text)
         wrote = False
         touched: List[str] = []

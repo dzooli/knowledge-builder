@@ -58,6 +58,9 @@ class OrchestratorProto(Protocol):  # minimal protocol for static analysis
     def build_evidence_entity(
         self, source_id: str, chunk_id: str, source_url: str
     ) -> Dict[str, Any]: ...  # noqa: D401,E701
+    def collect_touched_names(
+        self, tool_name: str, params: Dict[str, Any]
+    ) -> List[str]: ...  # noqa: D401,E701
 
 
 async def run_agent_async(
@@ -284,7 +287,8 @@ def invoke_and_collect(
     result, wrote = orchestrator.invoke_tool_safe(name, params)
     if isinstance(result, str) and result.lower().startswith("error"):
         return False, []
-    return wrote, []
+    touched = orchestrator.collect_touched_names(name, params) if wrote else []
+    return wrote, touched
 
 
 def retry_relations(
@@ -300,6 +304,10 @@ def retry_relations(
         source = relation.get("source")
         rel_type = relation.get("relationType") or relation.get("predicate")
         target = relation.get("target")
+        if isinstance(source, dict):
+            source = source.get("name")
+        if isinstance(target, dict):
+            target = target.get("name")
         if not (
             isinstance(source, str)
             and isinstance(rel_type, str)

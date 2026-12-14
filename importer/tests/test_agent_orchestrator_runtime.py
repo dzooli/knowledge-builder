@@ -4,6 +4,7 @@ from typing import Any, Dict, List
 import pytest
 from langchain_core.messages import AIMessage
 
+from importer.src.processing.agent_execution import retry_relations
 from importer.src.processing.agent_orchestrator import AgentOrchestrator  # type: ignore
 
 
@@ -83,3 +84,69 @@ def test_process_chunk_forced_minimal_fallback(orch):
         c for c in orch.neo4j_connector.calls if c["name"] == "create_relations"
     ]
     assert relation_calls, "Expected evidence relations in fallback path"
+
+
+def test_process_chunk_stage2_links_suggested_entities(orch):
+    called = {"count": 0}
+    suggested_json = (
+        '[{"name": "create_entities", "parameters": {"entities": ['
+        '{"name": "Acme Corp", "type": "Organization", "observations": ["Founded in Paris"]}'
+        "]}}]"
+    )
+
+    async def suggested_run_agent(prompt: str):
+        called["count"] += 1
+        return {"messages": [AIMessage(content=suggested_json, tool_calls=[])]}
+
+    orch.run_agent = suggested_run_agent  # type: ignore[assignment]
+
+    orch.process_chunk("DOC42", "c1", "http://example/doc42", "Acme Corp text")
+
+    assert called["count"] == 1
+    create_calls = [
+        c for c in orch.neo4j_connector.calls if c["name"] == "create_entities"
+    ]
+    assert any(
+        any(e.get("name") == "Acme Corp" for e in c["params"].get("entities", []))
+        for c in create_calls
+    ), "Stage 2 entity was not created"
+
+    evidence_name = orch.make_evidence_name("DOC42", "c1")
+    relation_calls = [
+        c for c in orch.neo4j_connector.calls if c["name"] == "create_relations"
+    ]
+    all_relations = [
+        rel for c in relation_calls for rel in c["params"].get("relations", [])
+    ]
+    assert {
+        "source": "Acme Corp",
+        "relationType": "evidence",
+        "target": evidence_name,
+    } in all_relations, "Stage 2 entity was not linked to Evidence"
+
+
+def test_retry_relations_unwraps_dict_endpoints(orch):
+    retry_relations(
+        orch,
+        [
+            {
+                "source": {"name": "Alice"},
+                "predicate": "works_for",
+                "target": {"name": "Acme Corp"},
+            }
+        ],
+    )
+    assert orch.neo4j_connector.calls == [
+        {
+            "name": "create_relations",
+            "params": {
+                "relations": [
+                    {
+                        "source": "Alice",
+                        "relationType": "works_for",
+                        "target": "Acme Corp",
+                    }
+                ]
+            },
+        }
+    ]

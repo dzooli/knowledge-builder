@@ -17,11 +17,12 @@ RUN pip install uv && \
 # Ensure venv binaries (e.g., mcp-neo4j-memory) are on PATH for subprocess calls
 ENV PATH="/app/.venv/bin:${PATH}"
 
-# Copy entire importer source directory structure
-COPY importer/src/ /app/src/
+# Copy importer package structure so relative imports resolve via module execution
+COPY importer/__init__.py /app/importer/__init__.py
+COPY importer/src/ /app/importer/src/
 
-# Add src directory to Python path for proper imports
-ENV PYTHONPATH="/app/src:${PYTHONPATH}"
+# Add application root to Python path for package imports
+ENV PYTHONPATH="/app:${PYTHONPATH}"
 
 ENTRYPOINT ["/usr/bin/tini","--"]
-CMD ["/app/.venv/bin/python","/app/src/main.py"]
+CMD ["/app/.venv/bin/python", "-m", "importer.src.main"]

@@ -8,7 +8,7 @@
     options:
       members_order: source
 
-::: utils.json_parser
+::: utils.json_utils
 
     handler: python
     options:

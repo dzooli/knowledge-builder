@@ -66,14 +66,14 @@ The required output:
   - Use canonical names (e.g., "John Smith" not "Mr. Smith")
   - Be thorough - extract as much structured knowledge as possible
   - If the new relations contains entities as targets which are not created by you, you must create them with a proper Category and with Type=Placeholder.
-  - The required output should be ONLY a json formatted, machine-readable JSON object with an array (without any unformatted or irrelevant repetition in other format) of tool calls in a proper order (I mean: create the evidence entity, add_observations first, then create_entites including the observations, then create_relations) using this schema below (method is always "tools/call", you should fill the THE_TOOL_NAME and THE_REQUIRED_TOOL_PARAMETERS_AS_DEFINED_ABOVE):
-    {[{"method": "tools/call", "params": {"tool_name": "<THE_TOOL_NAME>", "arguments": {REQUIRED_TOOL_PARAMETERS_AS_DEFINED_ABOVE}}},...]}
+  - The required output should be ONLY a valid, machine-readable JSON array (without any unformatted or irrelevant repetition in other format) of tool calls in a proper order (create the evidence entity, add_observations first, then create_entities including the observations, then create_relations) using this schema below (fill in THE_TOOL_NAME and THE_REQUIRED_TOOL_PARAMETERS_AS_DEFINED_ABOVE):
+    [{"name": "<THE_TOOL_NAME>", "parameters": {REQUIRED_TOOL_PARAMETERS_AS_DEFINED_ABOVE}}, ...]
 
 VERY IMPORTANT WORKFLOW RULES, MUST BE ALWAYS FOLLOWED:
   - CREATE THE EVIDENCE ENTITY FIRST
   - CALL add_observations before any create_entities to ensure the UPSERT workflow
   - CALL create_entities FOR THE EXTRACTED ENTITIES ONLY AFTER THE add_observations calls
-  - create the relations between the new entitles if any, every new entity MUST have at least 2 relations including the Evidence.
+  - create the relations between the new entities if any, every new entity MUST have at least 2 relations including the Evidence.
   - when creating a relation ensure both end is created by you or was existing before. You might repeat creation of an entity if needed, this could be handled by the graph database engine but when you define a relation without existing both of source and target entities is not allowed.
   - Duplicated entity is not a problem but missing relation is a serious problem.
   - link new entities to the created evidence entity using relation type 'evidence' and tool: create_relations
