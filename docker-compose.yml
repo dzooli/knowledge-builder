@@ -1,12 +1,13 @@
 services:
   paperless:
-    image: ghcr.io/paperless-ngx/paperless-ngx:latest
+    image: ghcr.io/paperless-ngx/paperless-ngx:${PAPERLESS_IMAGE_TAG:-3.6.0}
     environment:
       PAPERLESS_OCR_LANGUAGE: "eng"
       PAPERLESS_OCR_LANGUAGES: "eng hun"
       PAPERLESS_TIME_ZONE: "Europe/Budapest"
       PAPERLESS_ADMIN_USER: "admin"
       PAPERLESS_ADMIN_PASSWORD: ${PAPERLESS_ADMIN_PASSWORD}
+      PAPERLESS_SECRET_KEY: "${PAPERLESS_SECRET_KEY:?Set PAPERLESS_SECRET_KEY in .env}"
       PAPERLESS_REDIS: "redis://redis:6379"
     volumes:
       - ./paperless/data:/usr/src/paperless/data
@@ -34,9 +35,12 @@ services:
   paperless-token-init:
     build:
       context: ./paperless-token
+      args:
+        PAPERLESS_IMAGE_TAG: ${PAPERLESS_IMAGE_TAG:-3.6.0}
     environment:
       PAPERLESS_ADMIN_USER: "admin"
       PAPERLESS_ADMIN_PASSWORD: ${PAPERLESS_ADMIN_PASSWORD}
+      PAPERLESS_SECRET_KEY: "${PAPERLESS_SECRET_KEY:?Set PAPERLESS_SECRET_KEY in .env}"
       TOKEN_PATH: "/bootstrap/paperless_token.txt"
       BOOTSTRAP_TIMEOUT: "360"
       DB_PATH: "/usr/src/paperless/data/db.sqlite3"

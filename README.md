@@ -134,6 +134,7 @@ NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=<SET_IT>
 PAPERLESS_INBOX=./inbox
 PAPERLESS_ADMIN_PASSWORD=<SET_IT>
+PAPERLESS_SECRET_KEY=<SET_IT>   # generate via: python -c "import secrets; print(secrets.token_urlsafe(64))"
 ```
 
 * Paperless (ensure admin creds align with your first run)

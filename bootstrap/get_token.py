@@ -1,12 +1,17 @@
 import os
 import sys
 
+PAPERLESS_SRC = "/usr/src/paperless/src"
+if PAPERLESS_SRC not in sys.path:
+    sys.path.insert(0, PAPERLESS_SRC)
+
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "paperless.settings")
 
 try:
     import django  # type: ignore
     django.setup()
-except Exception:
+except Exception as exc:
+    print(f"[get_token] Django setup failed: {exc}", file=sys.stderr)
     sys.exit(1)
 
 try:
@@ -29,5 +34,6 @@ try:
 
     token, _ = Token.objects.get_or_create(user=user)
     print(token.key)
-except Exception:
+except Exception as exc:
+    print(f"[get_token] Token lookup/creation failed: {exc}", file=sys.stderr)
     sys.exit(1)
