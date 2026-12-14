@@ -55,3 +55,15 @@ def test_prompt_template_matches_extractor_schema():
     assert "{[{" not in PROMPT_TMPL
     assert '"name"' in PROMPT_TMPL
     assert '"parameters"' in PROMPT_TMPL
+    assert "read_graph: query" not in PROMPT_TMPL
+    for placeholder in ("{SOURCE_ID}", "{CHUNK_ID}", "{SOURCE_URL}", "{TEXT}"):
+        assert placeholder in PROMPT_TMPL
+    for tool_name in (
+        "search_memories",
+        "find_memories_by_name",
+        "read_graph",
+        "add_observations",
+        "create_entities",
+        "create_relations",
+    ):
+        assert tool_name in PROMPT_TMPL
