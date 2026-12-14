@@ -9,7 +9,7 @@ sequenceDiagram
     autonumber
     participant DP as DocumentProcessor
     participant AO as AgentOrchestrator
-    participant LLM as ReAct Agent (Ollama)
+    participant LLM as ReAct Agent (LM Studio / OpenAI API)
     participant MCP as Neo4j Memory MCP
     participant N4J as Neo4j
 

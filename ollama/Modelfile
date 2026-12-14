@@ -1,3 +1,0 @@
-FROM gpt-oss:20b
-PARAMETER temperature 0.1
-

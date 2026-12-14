@@ -12,7 +12,8 @@ import asyncio
 import json
 import contextlib
 from loguru import logger
-from langchain_ollama import ChatOllama
+from pydantic import SecretStr
+from langchain_openai import ChatOpenAI
 
 try:  # Lazy optional import to tolerate version differences
     from langgraph.prebuilt import create_react_agent  # type: ignore
@@ -68,10 +69,11 @@ async def run_agent_async(
 ) -> Dict[str, Any]:
     tools = await orchestrator.neo4j_connector.ensure_mcp_tools()
     logger.info(f"[agent] loaded {len(tools)} tools: {[t.name for t in tools]}")
-    model = ChatOllama(
-        model=Config.OLLAMA_MODEL,
-        base_url=Config.OLLAMA_URL,
-        temperature=0.1,
+    model = ChatOpenAI(
+        model=Config.LLM_MODEL,
+        base_url=Config.LLM_BASE_URL,
+        api_key=SecretStr(Config.LLM_API_KEY),
+        temperature=Config.LLM_TEMPERATURE,
     )
     if create_react_agent is None:
         logger.error(

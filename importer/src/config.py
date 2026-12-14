@@ -11,9 +11,23 @@ class Config:
     PAPERLESS_TOKEN: Optional[str] = os.getenv("PAPERLESS_TOKEN")
     PAPERLESS_TOKEN_FILE: Optional[str] = os.getenv("PAPERLESS_TOKEN_FILE")
 
-    # Ollama Configuration
-    OLLAMA_URL: str = os.getenv("OLLAMA_URL", "http://ollama:11434")
-    OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "gpt-oss:20b")
+    # OpenAI-Compatible LLM Configuration (e.g., LM Studio on Docker host)
+    LLM_BASE_URL: str = (
+        os.getenv("LLM_BASE_URL")
+        or os.getenv("OPENAI_BASE_URL")
+        or "http://host.docker.internal:1234/v1"
+    )
+    LLM_MODEL: str = (
+        os.getenv("LLM_MODEL")
+        or os.getenv("OPENAI_MODEL")
+        or "local-model"
+    )
+    LLM_API_KEY: str = (
+        os.getenv("LLM_API_KEY")
+        or os.getenv("OPENAI_API_KEY")
+        or "lm-studio"
+    )
+    LLM_TEMPERATURE: float = float(os.getenv("LLM_TEMPERATURE", "0.1"))
 
     # Neo4j Configuration
     NEO4J_HOST: str = os.getenv("NEO4J_HOST", "host.docker.internal")

@@ -30,23 +30,6 @@ services:
       retries: 30
     restart: unless-stopped
 
-  ollama:
-    build:
-      context: ./ollama
-    gpus: all
-    environment:
-      NVIDIA_VISIBLE_DEVICES: "all"
-    volumes:
-      - ollama:/root/.ollama
-    ports:
-      - "11435:11434"
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 10s
-      timeout: 5s
-      retries: 60
-    restart: unless-stopped
-
   # Token bootstrap via Django inside the container; avoids CSRF
   paperless-token-init:
     build:
@@ -75,8 +58,11 @@ services:
     environment:
       PAPERLESS_URL: "http://paperless:8000"
       PAPERLESS_TOKEN_FILE: "/bootstrap/paperless_token.txt"
-      OLLAMA_URL: "http://ollama:11434"
-      OLLAMA_MODEL: "gpt-oss:20b"
+      # OpenAI-compatible LLM (LM Studio running on Docker host port 1234)
+      LLM_BASE_URL: "${LLM_BASE_URL:-http://host.docker.internal:1234/v1}"
+      LLM_MODEL: "${LLM_MODEL:-local-model}"
+      LLM_API_KEY: "${LLM_API_KEY:-lm-studio}"
+      LLM_TEMPERATURE: "${LLM_TEMPERATURE:-0.1}"
       # Primary Neo4j vars
       NEO4J_URL: "bolt://host.docker.internal:7687"
       NEO4J_USERNAME: ${NEO4J_USERNAME}
@@ -107,9 +93,4 @@ services:
         condition: service_started
       paperless-token-init:
         condition: service_completed_successfully
-      ollama:
-        condition: service_healthy
     restart: unless-stopped
-
-volumes:
-  ollama:

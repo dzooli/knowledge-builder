@@ -2,8 +2,8 @@
 
 ## Description
 
-This project is an automated ETL pipeline: knowledge is extracted from documents OCR‑ed by Paperless‑ngx using the
-Ollama LLM, then loaded into a Neo4j graph via the official Neo4j Memory MCP server. The loading is performed by a
+This project is an automated ETL pipeline: knowledge is extracted from documents OCR‑ed by Paperless‑ngx using an
+OpenAI‑compatible LLM (such as LM Studio running on the Docker host), then loaded into a Neo4j graph via the official Neo4j Memory MCP server. The loading is performed by a
 LangChain ReAct Agent; tool calls are delegated to the LLM itself. Optionally, the raw text can also be exported to an
 Obsidian vault. The importer includes a scheduler for periodic execution, graceful shutdown with no overlapping runs, 
 and verbose logging using loguru.
@@ -13,8 +13,7 @@ and verbose logging using loguru.
 * Paperless‑ngx – OCR and storage for screenshots/documents
 * paperless‑token (automated) – builds a tiny image from Paperless and automatically creates/gets the DRF API token, 
   saving it to a shared file
-* Ollama – local LLM (model: `gpt-oss:20b`, temperature=0) built from a custom Dockerfile; the model is baked at image
-  build time
+* OpenAI‑compatible LLM (LM Studio) – local OpenAI‑compatible API running on the Docker host (default: `http://host.docker.internal:1234/v1`)
 * **Importer (Modular Architecture)** – A refactored, maintainable Python application with clean separation of concerns:
     - **Configuration Layer** – Centralized environment variable management
     - **Data Models** – Pydantic models for type safety and validation
@@ -60,9 +59,6 @@ importer/
       bootstrap.py        # Service availability and bootstrapping
       scheduler.py        # Scheduled execution coordination
   Dockerfile
-ollama/
-  Dockerfile              # builds Ollama image and pre-creates `gpt-oss:20b`
-  Modelfile               # FROM gpt-oss:20b; PARAMETER temperature 0.1
 paperless-token/
   Dockerfile              # minimal image derived from Paperless to create/get token
   entrypoint.sh           # waits for DB; runs manage.py drf_create_token; fallback script
@@ -76,14 +72,14 @@ scripts/
   monolith_guard.py
   new_adr.py
 inbox/                    # mounted into Paperless consume directory
-docker-compose.yml        # Paperless, paperless-token, Ollama, Importer
+docker-compose.yml        # Paperless, paperless-token, Importer
 ```
 
 ## ✅ Prerequisites
 
 * Docker + Docker Compose
-* Free ports: 7474 (Neo4j UI), 7687 (Neo4j Bolt), 8900 (Paperless UI), 11435 (host → Ollama:11434)
-* GPU (for Ollama): enable GPU support in Docker (e.g., WSL2 + NVIDIA on Windows, nvidia‑container‑toolkit on Linux)
+* Free ports: 7474 (Neo4j UI), 7687 (Neo4j Bolt), 8900 (Paperless UI), 1234 (LM Studio / OpenAI‑compatible server on Docker host)
+* LM Studio (or another OpenAI‑compatible LLM server) running on the Docker host on port `1234` with a model loaded and local server enabled (accessible via `host.docker.internal:1234`)
 * Linux host mapping: Compose includes `extra_hosts: host.docker.internal:host-gateway`
 
 ## 🚀 Quickstart
@@ -98,7 +94,7 @@ docker compose --env-file ./.env -f neo4j-stack/docker-compose.yml up -d
 Neo4j UI: http://localhost:7474  
 Login: user= `NEO4J_USERNAME` , pass= `NEO4J_PASSWORD`
 
-2) Start the KB stack (Paperless, token bootstrap, Ollama, Importer)
+2) Start LM Studio (or any OpenAI‑compatible server) on the Docker host on port `1234` (with network/local-server access enabled), then start the KB stack (Paperless, token bootstrap, Importer)
 
 ```bash
 docker compose up -d --build
@@ -160,12 +156,14 @@ NEO4J_URL=bolt://host.docker.internal:7687
 # Compatibility also supported by importer: NEO4J_URI, NEO4J_USER, NEO4J_PASS
 ```
 
-* Ollama
+* OpenAI‑Compatible LLM (LM Studio)
 
 ```
-# Model name created during the Ollama image build
-OLLAMA_MODEL=gpt-oss:20b
-# Host access: http://127.0.0.1:11435 (container listens on http://ollama:11434)
+LLM_BASE_URL=http://host.docker.internal:1234/v1
+LLM_MODEL=local-model        # Set to the loaded model ID in LM Studio if required
+LLM_API_KEY=lm-studio          # Placeholder or bearer token if server auth is enabled
+LLM_TEMPERATURE=0.1
+# OpenAI compatibility fallbacks also supported: OPENAI_BASE_URL, OPENAI_MODEL, OPENAI_API_KEY
 ```
 
 * Importer runtime
@@ -204,7 +202,7 @@ flowchart TD
     B --> C{Check Services}
     C -->|Paperless| D[Wait for HTTP Service]
     C -->|Neo4j| E[Wait for Neo4j Connection]
-    C -->|Ollama| F[Wait for Ollama API]
+    C -->|LLM API| F[Wait for LLM API /v1/models]
     D --> G[Get Paperless Token]
     E --> G
     F --> G
@@ -229,7 +227,7 @@ flowchart TD
     V --> W{For Each Chunk}
     W --> X[Initialize MCP Client]
     X --> Y[Create LangChain Tools]
-    Y --> Z[Initialize Ollama LLM]
+    Y --> Z[Initialize OpenAI-Compatible LLM]
     Z --> AA[Create ReAct Agent]
     AA --> BB[Generate Prompt]
     BB --> CC[Agent Processes Chunk]
@@ -270,7 +268,7 @@ flowchart TD
 
 ### Key Operational Features
 
-* Service Bootstrap: waits for Paperless, Neo4j, and Ollama to be available
+* Service Bootstrap: waits for Paperless, Neo4j, and the OpenAI‑compatible LLM API (`/v1/models`) to be available
 * Token Management: automated by `paperless-token-init` (token at `bootstrap/paperless_token.txt`)
 * Scheduled Execution: runs every 5 minutes (configurable) with overlap prevention
 * Document Processing: state tracking avoids reprocessing unchanged documents
@@ -384,11 +382,7 @@ docker compose restart paperless-token-init
 docker compose logs -f paperless-token-init
 ```
 
-* Ollama model not created: the model is baked into the custom image during build
-
-```bash
-docker compose build ollama && docker compose up -d ollama
-```
+* LLM API unreachable (`http://host.docker.internal:1234/v1/models`): ensure LM Studio's local server is running on port `1234`, listening on all interfaces (`0.0.0.0`) or accessible to Docker, and has a model loaded
 
 * Neo4j not available: ensure `neo4j-stack` is running and `NEO4J_*` creds are correct
 

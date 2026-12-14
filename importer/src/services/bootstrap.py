@@ -1,6 +1,7 @@
 import contextlib
 import socket
 import time
+from typing import Dict, Optional
 
 import httpx
 from loguru import logger
@@ -29,7 +30,9 @@ class ServiceBootstrapper:
         raise RuntimeError("Neo4j not available.")
 
     @staticmethod
-    def wait_for_http_service(url: str, timeout: int = 240):
+    def wait_for_http_service(
+        url: str, timeout: int = 240, headers: Optional[Dict[str, str]] = None
+    ):
         """Wait for HTTP service to become available."""
         logger.info(f"[bootstrap] Waiting for HTTP service: {url}")
         start_time = time.time()
@@ -37,7 +40,7 @@ class ServiceBootstrapper:
         while time.time() - start_time < timeout:
             with contextlib.suppress(Exception):
                 with httpx.Client(timeout=5) as client:
-                    response = client.get(url)
+                    response = client.get(url, headers=headers)
                     if 200 <= response.status_code < 500:
                         logger.info(f"[bootstrap] Available: {url}")
                         return
@@ -61,6 +64,15 @@ class ServiceBootstrapper:
         cls.wait_for_http_service(Config.PAPERLESS_URL, timeout=600)
         host, port = cls.resolve_neo4j_host_port()
         cls.wait_for_neo4j(host, port, timeout=600)
-        cls.wait_for_http_service(f"{Config.OLLAMA_URL}/api/tags", timeout=600)
+        llm_headers = (
+            {"Authorization": f"Bearer {Config.LLM_API_KEY}"}
+            if Config.LLM_API_KEY
+            else None
+        )
+        cls.wait_for_http_service(
+            f"{Config.LLM_BASE_URL.rstrip('/')}/models",
+            timeout=600,
+            headers=llm_headers,
+        )
         PaperlessConnector.get_headers()  # Validate token
         logger.info("[bootstrap] Services ready.")

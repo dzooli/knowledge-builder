@@ -9,8 +9,7 @@ This is the default Copilot prompt for this project.
 
 ## Project Description
 
-This project is an **automated ETL pipeline**: knowledge is extracted from documents OCR-ed by Paperless-ngx using the *
-*Ollama** LLM, then loaded into a **Neo4j** graph via the official **Neo4j Memory MCP** server. The loading is performed
+This project is an **automated ETL pipeline**: knowledge is extracted from documents OCR-ed by Paperless-ngx using an **OpenAI-compatible** LLM (LM Studio), then loaded into a **Neo4j** graph via the official **Neo4j Memory MCP** server. The loading is performed
 by a **LangChain Agent**; tool calls are **delegated to the LLM itself**. Optionally, the raw text can also be exported
 to an **Obsidian** vault. It uses a scheduler to run the pipeline periodically and **verbose logging** using `loguru`.
 
