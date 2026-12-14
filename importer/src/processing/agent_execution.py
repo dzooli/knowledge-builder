@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Iterable, Optional, Tuple, cast, Protocol
 import asyncio
 import json
 import contextlib
+import time
 from loguru import logger
 from pydantic import SecretStr
 from langchain_openai import ChatOpenAI
@@ -19,6 +20,7 @@ try:  # Lazy optional import to tolerate version differences
     from langgraph.prebuilt import create_react_agent  # type: ignore
 except ImportError:
     create_react_agent = None  # type: ignore
+from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.messages import AIMessage, ToolMessage
 
 from ..config import Config
@@ -26,6 +28,7 @@ from ..utils import TextUtils, ToolCallExtractor
 from ..utils.json_utils import extract_first_json
 
 __all__ = [
+    "LLMCallTimingCallback",
     "run_agent_async",
     "run_agent_with_timeout",
     "process_messages",
@@ -68,6 +71,109 @@ class OrchestratorProto(Protocol):  # minimal protocol for static analysis
     ) -> List[str]: ...  # noqa: D401,E701
 
 
+class LLMCallTimingCallback(AsyncCallbackHandler):
+    """Logs per-LLM-call execution time and optional token usage at INFO level."""
+
+    def __init__(self, model_name: str):
+        super().__init__()
+        self.model_name = model_name
+        self._starts: Dict[str, float] = {}
+        self.call_count: int = 0
+        self.total_llm_seconds: float = 0.0
+
+    @staticmethod
+    def _extract_token_usage(response: Any) -> Dict[str, int]:
+        llm_output = getattr(response, "llm_output", None)
+        if isinstance(llm_output, dict):
+            usage = llm_output.get("token_usage") or llm_output.get("usage")
+            if isinstance(usage, dict):
+                return {
+                    k: int(v)
+                    for k, v in (
+                        ("prompt_tokens", usage.get("prompt_tokens", usage.get("input_tokens"))),
+                        ("completion_tokens", usage.get("completion_tokens", usage.get("output_tokens"))),
+                        ("total_tokens", usage.get("total_tokens")),
+                    )
+                    if isinstance(v, (int, float))
+                }
+        generations = getattr(response, "generations", None) or []
+        for gen_group in generations:
+            for gen in gen_group or []:
+                msg = getattr(gen, "message", None)
+                meta = getattr(msg, "usage_metadata", None)
+                if isinstance(meta, dict):
+                    return {
+                        k: int(v)
+                        for k, v in (
+                            ("prompt_tokens", meta.get("input_tokens")),
+                            ("completion_tokens", meta.get("output_tokens")),
+                            ("total_tokens", meta.get("total_tokens")),
+                        )
+                        if isinstance(v, (int, float))
+                    }
+        return {}
+
+    async def on_chat_model_start(
+        self,
+        serialized: Dict[str, Any],
+        messages: List[List[Any]],
+        *,
+        run_id: Any,
+        parent_run_id: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        self._starts.setdefault(str(run_id), time.perf_counter())
+
+    async def on_llm_start(
+        self,
+        serialized: Dict[str, Any],
+        prompts: List[str],
+        *,
+        run_id: Any,
+        parent_run_id: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        self._starts.setdefault(str(run_id), time.perf_counter())
+
+    async def on_llm_end(
+        self,
+        response: Any,
+        *,
+        run_id: Any,
+        parent_run_id: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        start_ts = self._starts.pop(str(run_id), None)
+        elapsed = (time.perf_counter() - start_ts) if start_ts is not None else 0.0
+        self.call_count += 1
+        self.total_llm_seconds += elapsed
+        usage = self._extract_token_usage(response)
+        usage_suffix = (
+            " " + " ".join(f"{k}={v}" for k, v in usage.items()) if usage else ""
+        )
+        logger.info(
+            f"[llm] call#{self.call_count} model={self.model_name} "
+            f"elapsed={elapsed:.2f}s{usage_suffix}"
+        )
+
+    async def on_llm_error(
+        self,
+        error: BaseException,
+        *,
+        run_id: Any,
+        parent_run_id: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        start_ts = self._starts.pop(str(run_id), None)
+        elapsed = (time.perf_counter() - start_ts) if start_ts is not None else 0.0
+        self.call_count += 1
+        self.total_llm_seconds += elapsed
+        logger.info(
+            f"[llm] call#{self.call_count} model={self.model_name} "
+            f"failed elapsed={elapsed:.2f}s error={error}"
+        )
+
+
 async def run_agent_async(
     orchestrator: OrchestratorProto, prompt: str
 ) -> Dict[str, Any]:
@@ -85,22 +191,35 @@ async def run_agent_async(
         )
         return {"messages": []}
     graph = create_react_agent(model, tools)
-    config = {"recursion_limit": 15, "step_timeout": 60}
+    timing_cb = LLMCallTimingCallback(Config.LLM_MODEL)
+    config = {"recursion_limit": 15, "step_timeout": 60, "callbacks": [timing_cb]}
     state: Any = {"messages": prompt}
     logger.info(
         f"[agent] invoking agent with prompt length: {len(prompt)}, recursion_limit=15"
     )
+    status = "ok"
+    agent_start = time.perf_counter()
     try:
         result = await graph.ainvoke(cast(Any, state), config=cast(Any, config))
     except asyncio.TimeoutError as exc:  # pragma: no cover - network timing
+        status = "timeout"
         logger.error(f"[agent] agent timeout: {exc}")
         return {"messages": []}
     except (ValueError, TypeError) as exc:
+        status = "error"
         logger.error(f"[agent] agent config/state error: {exc}")
         return {"messages": []}
     except (RuntimeError, AttributeError) as exc:
+        status = "error"
         logger.error(f"[agent] agent execution failed: {exc}")
         return {"messages": []}
+    finally:
+        total_elapsed = time.perf_counter() - agent_start
+        logger.info(
+            f"[llm] agent_run model={Config.LLM_MODEL} status={status} "
+            f"total_elapsed={total_elapsed:.2f}s llm_calls={timing_cb.call_count} "
+            f"llm_elapsed={timing_cb.total_llm_seconds:.2f}s"
+        )
     if isinstance(result, dict) and "messages" in result:
         messages = result["messages"]
         logger.info(f"[agent] received {len(messages)} messages from agent")
@@ -435,6 +554,8 @@ def build_chunk_output_payload(
     mcp_calls: List[Dict[str, Any]],
     relations_retried: List[Dict[str, Any]],
     error: Optional[str] = None,
+    llm_model: Optional[str] = None,
+    llm_elapsed_seconds: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Build a JSON-serializable summary payload for a processed chunk."""
     llm_output: Any = None
@@ -456,6 +577,10 @@ def build_chunk_output_payload(
         "source_url": source_url,
         "stage": stage,
         "wrote": wrote,
+        "llm_model": llm_model or Config.LLM_MODEL,
+        "llm_elapsed_seconds": (
+            round(llm_elapsed_seconds, 3) if llm_elapsed_seconds is not None else None
+        ),
         "evidence_entity": evidence_entity,
         "touched_entities": touched_entities,
         "llm_output": llm_output,

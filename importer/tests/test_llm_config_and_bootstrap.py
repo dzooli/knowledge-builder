@@ -1,5 +1,8 @@
 import asyncio
+from types import SimpleNamespace
 from typing import Any, Dict, List
+
+from loguru import logger
 
 from importer.src.config import Config
 from importer.src.processing import agent_execution
@@ -73,3 +76,81 @@ def test_run_agent_async_uses_chat_openai(monkeypatch):
     assert captured_kwargs["base_url"] == Config.LLM_BASE_URL
     assert captured_kwargs["temperature"] == Config.LLM_TEMPERATURE
     assert captured_kwargs["api_key"].get_secret_value() == Config.LLM_API_KEY
+
+
+def test_llm_call_timing_callback_logs_elapsed_and_tokens():
+    captured: List[str] = []
+    sink_id = logger.add(
+        lambda m: captured.append(f"{m.record['level'].name}:{m.record['message']}"),
+        level="INFO",
+    )
+    try:
+        cb = agent_execution.LLMCallTimingCallback("qwen3-14b")
+        result = SimpleNamespace(
+            llm_output={
+                "token_usage": {
+                    "prompt_tokens": 120,
+                    "completion_tokens": 45,
+                    "total_tokens": 165,
+                }
+            },
+            generations=[],
+        )
+
+        async def _exercise():
+            await cb.on_chat_model_start({}, [[]], run_id="r1")
+            await cb.on_llm_end(result, run_id="r1")
+
+        asyncio.run(_exercise())
+
+        assert cb.call_count == 1
+        assert cb.total_llm_seconds >= 0.0
+        assert any(
+            line.startswith("INFO:[llm] call#1 model=qwen3-14b elapsed=")
+            and "prompt_tokens=120" in line
+            and "completion_tokens=45" in line
+            and "total_tokens=165" in line
+            for line in captured
+        )
+    finally:
+        logger.remove(sink_id)
+
+
+def test_run_agent_async_logs_agent_timing_and_attaches_callback(monkeypatch):
+    captured_config: Dict[str, Any] = {}
+    captured_logs: List[str] = []
+
+    class DummyChatOpenAI:
+        def __init__(self, **kwargs):
+            pass
+
+    class DummyGraph:
+        async def ainvoke(self, state, config=None):
+            captured_config.update(config or {})
+            return {"messages": []}
+
+    class DummyConnector:
+        async def ensure_mcp_tools(self):
+            return []
+
+    class DummyOrchestrator:
+        neo4j_connector = DummyConnector()
+
+    monkeypatch.setattr(agent_execution, "ChatOpenAI", DummyChatOpenAI)
+    monkeypatch.setattr(agent_execution, "create_react_agent", lambda model, tools: DummyGraph())
+
+    sink_id = logger.add(
+        lambda m: captured_logs.append(f"{m.record['level'].name}:{m.record['message']}"),
+        level="INFO",
+    )
+    try:
+        asyncio.run(agent_execution.run_agent_async(DummyOrchestrator(), "hello"))  # type: ignore[arg-type]
+    finally:
+        logger.remove(sink_id)
+
+    callbacks = captured_config.get("callbacks") or []
+    assert any(isinstance(cb, agent_execution.LLMCallTimingCallback) for cb in callbacks)
+    assert any(
+        line.startswith(f"INFO:[llm] agent_run model={Config.LLM_MODEL} status=ok total_elapsed=")
+        for line in captured_logs
+    )

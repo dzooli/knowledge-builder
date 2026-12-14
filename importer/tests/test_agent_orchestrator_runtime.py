@@ -6,6 +6,7 @@ import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 from loguru import logger
 
+from importer.src.config import Config
 from importer.src.processing.agent_execution import retry_relations
 from importer.src.processing.agent_orchestrator import AgentOrchestrator  # type: ignore
 
@@ -206,6 +207,12 @@ def test_process_chunk_logs_output_json_with_primary_mcp_calls(orch):
         assert payload["stage"] == "primary"
         assert payload["parsed_output"] == {"summary": "done"}
         assert payload["touched_entities"] == ["Beta Inc"]
+        assert payload["llm_model"] == Config.LLM_MODEL
+        assert isinstance(payload["llm_elapsed_seconds"], float)
+        assert any(
+            f"[llm] chunk doc=DOC1 c1 model={Config.LLM_MODEL} elapsed=" in msg
+            for msg in captured
+        )
 
         mcp_calls = payload["mcp_calls"]
         assert any(

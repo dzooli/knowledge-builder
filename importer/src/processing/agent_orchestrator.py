@@ -1,5 +1,6 @@
 import json
 import contextlib
+import time
 from typing import Any, Dict, List, cast, Optional, Callable, Awaitable
 
 from loguru import logger
@@ -34,6 +35,7 @@ class AgentOrchestrator:
         self.neo4j_connector = neo4j_connector
         self._current_stage: str = "init"
         self._chunk_mcp_calls: Optional[List[Dict[str, Any]]] = None
+        self._last_llm_elapsed: Optional[float] = None
 
     # ------------------------------------------------------------------
     # Core small utilities (duplication reducers)
@@ -482,7 +484,13 @@ class AgentOrchestrator:
     ) -> tuple[bool, List[str], List[Dict[str, Any]], List[Any]]:
         self._log_stage("primary", source_id, chunk_id, "starting")
         prompt = self._build_prompt(PROMPT_TMPL, source_id, chunk_id, source_url, text)
+        start_ts = time.perf_counter()
         messages = self._run_with_timeout(prompt)
+        self._last_llm_elapsed = time.perf_counter() - start_ts
+        logger.info(
+            f"[llm] chunk doc={source_id} {chunk_id} model={Config.LLM_MODEL} "
+            f"elapsed={self._last_llm_elapsed:.2f}s"
+        )
         self._log_last_message_output(messages, source_id, chunk_id)
         wrote, touched, relations_to_retry = process_messages(self, messages)
         self._log_stage(
@@ -632,6 +640,8 @@ class AgentOrchestrator:
             mcp_calls=list(self._chunk_mcp_calls or []),
             relations_retried=relations_to_retry,
             error=error,
+            llm_model=Config.LLM_MODEL,
+            llm_elapsed_seconds=self._last_llm_elapsed,
         )
         logger.info(
             f"[chunk] output_json doc={source_id} {chunk_id}:\n{format_json_log(payload)}"
@@ -648,6 +658,7 @@ class AgentOrchestrator:
         messages: List[Any] = []
         active_stage = "none"
         self._chunk_mcp_calls = []
+        self._last_llm_elapsed = None
         try:
             self._current_stage = "primary"
             wrote, touched, relations_to_retry, messages = self._stage_primary_prompt(
@@ -724,3 +735,4 @@ class AgentOrchestrator:
         finally:
             self._chunk_mcp_calls = None
             self._current_stage = "idle"
+            self._last_llm_elapsed = None
